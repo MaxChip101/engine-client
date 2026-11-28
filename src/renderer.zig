@@ -583,6 +583,64 @@ pub const Mesh = struct {
     }
 };
 
+pub fn StorageBuffer(comptime T: type) type {
+    return struct {
+        id: u32 = 0,
+        capacity: usize = 0,
+
+        pub const Usage = enum(c_uint) {
+            StreamDraw = gl.STREAM_DRAW,
+            StreamRead = gl.STREAM_READ,
+            StreamCopy = gl.STREAM_COPY,
+            StaticDraw = gl.STATIC_DRAW,
+            StaticRead = gl.STATIC_READ,
+            StaticCopy = gl.STATIC_COPY,
+            DynamicDraw = gl.DYNAMIC_DRAW,
+            DynamicRead = gl.DYNAMIC_READ,
+            DynamicCopy = gl.DYNAMIC_COPY,
+        };
+
+        const Self = @This();
+
+        pub fn init() Self {
+            var id: u32 = 0;
+            gl.GenBuffers(1, &id);
+            return .{ .id = id, .capacity = 0 };
+        }
+
+        pub fn deinit(self: *Self) void {
+            if (self.id != 0) {
+                gl.DeleteBuffers(1, &self.id);
+                self.id = 0;
+                self.capacity = 0;
+            }
+        }
+
+        pub fn upload(self: *Self, data: []const T, usage: Usage) void {
+            if (data.len == 0) return;
+
+            var prev_binding: i32 = 0;
+            gl.GetIntegerv(gl.SHADER_STORAGE_BUFFER_BINDING, &prev_binding);
+
+            gl.BindBuffer(gl.SHADER_STORAGE_BUFFER, self.id);
+
+            const byte_len: isize = @intCast(data.len * @sizeOf(T));
+            if (data.len > self.capacity) {
+                gl.BufferData(gl.SHADER_STORAGE_BUFFER, byte_len, data.ptr, @intFromEnum(usage));
+                self.capacity = data.len;
+            } else {
+                gl.BufferSubData(gl.SHADER_STORAGE_BUFFER, 0, byte_len, data.ptr);
+            }
+
+            gl.BindBuffer(gl.SHADER_STORAGE_BUFFER, @intCast(prev_binding));
+        }
+
+        pub fn bindBase(self: Self, binding_index: usize) void {
+            gl.BindBufferBase(gl.SHADER_STORAGE_BUFFER, binding_index, self.id);
+        }
+    };
+}
+
 pub const Shader = struct {
     program: c_uint,
 
