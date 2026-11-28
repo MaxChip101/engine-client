@@ -826,10 +826,8 @@ pub const Renderer = struct {
         gl.Clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     }
 
-    pub fn drawMesh(_: *Self, view_proj: Mat4, mesh: Mesh, model: Mat4, texture: Texture, program: Shader) void {
+    pub fn drawMesh(_: *Self, view_proj: Mat4, mesh: Mesh, model: Mat4, texture: Texture) void {
         if (mesh.count == 0) return;
-
-        program.use();
 
         gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
         gl.Uniform1i(loc.texture, 0);
@@ -846,10 +844,8 @@ pub const Renderer = struct {
         }
     }
 
-    pub fn drawMeshes(_: *Self, view_proj: Mat4, mesh: Mesh, models: []const Mat4, texture: Texture, program: Shader) void {
+    pub fn drawMeshes(_: *Self, view_proj: Mat4, mesh: Mesh, models: []const Mat4, texture: Texture) void {
         if (mesh.count == 0) return;
-
-        program.use();
 
         gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
         gl.Uniform1i(loc.texture, 0);
@@ -868,10 +864,8 @@ pub const Renderer = struct {
         }
     }
 
-    pub fn drawCubemap(_: *Self, view_proj: Mat4, mesh: Mesh, model: Mat4, cubemap: Cubemap, program: Shader) void {
+    pub fn drawCubemap(_: *Self, view_proj: Mat4, mesh: Mesh, model: Mat4, cubemap: Cubemap) void {
         if (mesh.count == 0) return;
-
-        program.use();
 
         gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
         gl.Uniform1i(loc.texture, 0);
@@ -888,10 +882,8 @@ pub const Renderer = struct {
         }
     }
 
-    pub fn drawCubemaps(_: *Self, view_proj: Mat4, mesh: Mesh, models: []const Mat4, cubemap: Cubemap, program: Shader) void {
+    pub fn drawCubemaps(_: *Self, view_proj: Mat4, mesh: Mesh, models: []const Mat4, cubemap: Cubemap) void {
         if (mesh.count == 0) return;
-
-        program.use();
 
         gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
         gl.Uniform1i(loc.texture, 0);

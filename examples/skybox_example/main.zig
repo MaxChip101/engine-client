@@ -328,17 +328,18 @@ pub fn main(init: std.process.Init) !void {
 
         renderer.setDepthState(.{});
         renderer.setCullState(.{});
+        shader.use();
         renderer.drawMesh(
             view_proj,
             mesh,
             zm.matToArr(zm.identity()),
             checker,
-            shader,
         );
 
         renderer.setDepthState(.{ .func = .LessEqual, .write = false });
         // renderer.setCullState(.{ .mode = .Front }); // only set to front if using regular cube indices
-        renderer.drawCubemap(stationary_view_proj, skybox, zm.matToArr(zm.identity()), sky_cubemap, skybox_shader);
+        skybox_shader.use();
+        renderer.drawCubemap(stationary_view_proj, skybox, zm.matToArr(zm.identity()), sky_cubemap);
 
         // double-sided mesh (leaves, cloth)
         //renderer.setCullState(.{ .mode = .none });
