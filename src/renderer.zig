@@ -554,9 +554,9 @@ pub const Mesh = struct {
     }
 
     pub fn deinit(self: *Self) void {
-        if (self.ibo != 0) gl.DeleteBuffers(1, &self.ibo);
-        if (self.vbo != 0) gl.DeleteBuffers(1, &self.vbo);
-        if (self.vao != 0) gl.DeleteVertexArrays(1, &self.vao);
+        if (self.ibo != 0) gl.DeleteBuffers(1, @ptrCast(&self.ibo));
+        if (self.vbo != 0) gl.DeleteBuffers(1, @ptrCast(&self.vbo));
+        if (self.vao != 0) gl.DeleteVertexArrays(1, @ptrCast(&self.vao));
         self.* = .{};
     }
 
@@ -649,7 +649,7 @@ pub fn StorageBuffer(comptime T: type) type {
 
         pub fn deinit(self: *Self) void {
             if (self.id != 0) {
-                gl.DeleteBuffers(1, &self.id);
+                gl.DeleteBuffers(1, @ptrCast(&self.id));
                 self.id = 0;
                 self.capacity = 0;
             }
