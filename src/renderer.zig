@@ -390,7 +390,7 @@ pub const Texture = struct {
         std.debug.assert(pixels.len == @as(usize, width) * height * 4);
 
         var id: u32 = 0;
-        gl.GenTextures(1, &id);
+        gl.GenTextures(1, @ptrCast(&id));
         gl.BindTexture(gl.TEXTURE_2D, id);
 
         gl.PixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -747,9 +747,9 @@ pub const Shader = struct {
         const shader = gl.CreateShader(kind);
         errdefer gl.DeleteShader(shader);
 
-        const ptr: [*c]const u8 = src.ptr;
+        const ptr: [*]const u8 = src.ptr;
         const len: i32 = @intCast(src.len);
-        gl.ShaderSource(shader, 1, &ptr, &len);
+        gl.ShaderSource(shader, 1, @ptrCast(&ptr), @ptrCast(&len));
         gl.CompileShader(shader);
 
         var status: [1]i32 = undefined;
