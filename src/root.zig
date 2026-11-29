@@ -18,6 +18,7 @@ pub const Vertex = renderer.Vertex;
 pub const Cubemap = renderer.Cubemap;
 pub const Texture = renderer.Texture;
 pub const Mesh = renderer.Mesh;
+pub const StorageBuffer = renderer.StorageBuffer;
 pub const Shader = renderer.Shader;
 
 pub const Audio = audio.Audio;

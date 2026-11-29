@@ -33,6 +33,46 @@ pub const Vertex = extern struct {
     normal: [3]f32 = .{ 0.0, 0.0, 0.0 },
 };
 
+const Image = struct {
+    width: u32,
+    height: u32,
+    pixels: []u8, // RGBA8, packed, owned
+
+    fn decode(allocator: mem.Allocator, codec: Texture.Codec, data: []const u8) !Image {
+        const io = sdl.SDL_IOFromConstMem(data.ptr, data.len) orelse {
+            logSdlError();
+            return error.ImageLoadFailed;
+        };
+        const loaded = (switch (codec) {
+            .Png => sdl.SDL_LoadPNG_IO(io, true),
+            .Bmp => sdl.SDL_LoadBMP_IO(io, true),
+        }) orelse {
+            logSdlError();
+            return error.ImageLoadFailed;
+        };
+        defer sdl.SDL_DestroySurface(loaded);
+
+        const surf = sdl.SDL_ConvertSurface(loaded, sdl.SDL_PIXELFORMAT_RGBA32) orelse {
+            logSdlError();
+            return error.ImageConvertFailed;
+        };
+        defer sdl.SDL_DestroySurface(surf);
+
+        const w: usize = @intCast(surf.*.w);
+        const h: usize = @intCast(surf.*.h);
+        if (@as(usize, @intCast(surf.*.pitch)) != w * 4) return error.UnexpectedPitch;
+
+        const copy = try allocator.alloc(u8, w * h * 4);
+        const src: [*]const u8 = @ptrCast(surf.*.pixels.?);
+        @memcpy(copy, src[0 .. w * h * 4]);
+        return .{ .width = @intCast(w), .height = @intCast(h), .pixels = copy };
+    }
+
+    fn deinit(self: Image, allocator: mem.Allocator) void {
+        allocator.free(self.pixels);
+    }
+};
+
 pub const Cubemap = struct {
     id: c_uint,
     size: u32,
@@ -329,7 +369,7 @@ pub const Cubemap = struct {
 };
 
 pub const Texture = struct {
-    id: c_uint,
+    id: u32,
     width: u32,
     height: u32,
 
@@ -349,8 +389,8 @@ pub const Texture = struct {
     pub fn fromRgba8(width: u32, height: u32, pixels: []const u8, options: Options) Self {
         std.debug.assert(pixels.len == @as(usize, width) * height * 4);
 
-        var id: c_uint = 0;
-        gl.GenTextures(1, @ptrCast(&id));
+        var id: u32 = 0;
+        gl.GenTextures(1, &id);
         gl.BindTexture(gl.TEXTURE_2D, id);
 
         gl.PixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -366,9 +406,9 @@ pub const Texture = struct {
             pixels.ptr,
         );
 
-        const wrap: c_int = if (options.repeat) gl.REPEAT else gl.CLAMP_TO_EDGE;
-        const mag: c_int = if (options.filter == .Linear) gl.LINEAR else gl.NEAREST;
-        const min: c_int = switch (options.filter) {
+        const wrap: i32 = if (options.repeat) gl.REPEAT else gl.CLAMP_TO_EDGE;
+        const mag: i32 = if (options.filter == .Linear) gl.LINEAR else gl.NEAREST;
+        const min: i32 = switch (options.filter) {
             .Linear => if (options.mipmaps) gl.LINEAR_MIPMAP_LINEAR else gl.LINEAR,
             .Nearest => if (options.mipmaps) gl.NEAREST_MIPMAP_NEAREST else gl.NEAREST,
         };
@@ -453,10 +493,10 @@ pub const Texture = struct {
 };
 
 pub const Mesh = struct {
-    vao: c_uint = 0,
-    vbo: c_uint = 0,
-    ibo: c_uint = 0,
-    count: c_int = 0,
+    vao: u32 = 0,
+    vbo: u32 = 0,
+    ibo: u32 = 0,
+    count: i32 = 0,
     indexed: bool = false,
 
     const NormalGen = enum {
@@ -514,17 +554,16 @@ pub const Mesh = struct {
     }
 
     pub fn deinit(self: *Self) void {
-        if (self.ibo != 0) gl.DeleteBuffers(1, @ptrCast(&self.ibo));
-        if (self.vbo != 0) gl.DeleteBuffers(1, @ptrCast(&self.vbo));
-        if (self.vao != 0) gl.DeleteVertexArrays(1, @ptrCast(&self.vao));
+        if (self.ibo != 0) gl.DeleteBuffers(1, &self.ibo);
+        if (self.vbo != 0) gl.DeleteBuffers(1, &self.vbo);
+        if (self.vao != 0) gl.DeleteVertexArrays(1, &self.vao);
         self.* = .{};
     }
 
     fn upload(vertices: []const Vertex, indices: ?[]const u32) Self {
         var m: Self = .{};
-
-        gl.GenVertexArrays(1, @ptrCast(&m.vao));
-        gl.GenBuffers(1, @ptrCast(&m.vbo));
+        gl.GenVertexArrays(1, &m.vao);
+        gl.GenBuffers(1, &m.vbo);
         gl.BindVertexArray(m.vao);
 
         gl.BindBuffer(gl.ARRAY_BUFFER, m.vbo);
@@ -538,7 +577,7 @@ pub const Mesh = struct {
         if (indices) |idx| {
             m.indexed = true;
             m.count = @intCast(idx.len);
-            gl.GenBuffers(1, @ptrCast(&m.ibo));
+            gl.GenBuffers(1, &m.ibo);
             gl.BindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.ibo);
             gl.BufferData(
                 gl.ELEMENT_ARRAY_BUFFER,
@@ -684,10 +723,10 @@ pub const Shader = struct {
             f32, comptime_float => gl.ProgramUniform1f(self.program, l, value),
             i32, comptime_int => gl.ProgramUniform1i(self.program, l, value),
             bool => gl.ProgramUniform1i(self.program, l, @intFromBool(value)),
-            [2]f32 => gl.ProgramUniform2fv(self.program, l, 1, @ptrCast(&value)),
-            [3]f32 => gl.ProgramUniform3fv(self.program, l, 1, @ptrCast(&value)),
-            [4]f32 => gl.ProgramUniform4fv(self.program, l, 1, @ptrCast(&value)),
-            [16]f32 => gl.ProgramUniformMatrix4fv(self.program, l, 1, gl.FALSE, @ptrCast(&value)),
+            [2]f32 => gl.ProgramUniform2fv(self.program, l, 1, &value),
+            [3]f32 => gl.ProgramUniform3fv(self.program, l, 1, &value),
+            [4]f32 => gl.ProgramUniform4fv(self.program, l, 1, &value),
+            [16]f32 => gl.ProgramUniformMatrix4fv(self.program, l, 1, gl.FALSE, &value),
             else => @compileError("unsupported uniform type: " ++ @typeName(@TypeOf(value))),
         }
     }
@@ -704,13 +743,13 @@ pub const Shader = struct {
         return gl.GetUniformLocation(self.program, name.ptr);
     }
 
-    fn compile(allocator: mem.Allocator, kind: c_uint, src: []const u8) !c_uint {
+    fn compile(allocator: mem.Allocator, kind: u32, src: []const u8) !c_uint {
         const shader = gl.CreateShader(kind);
         errdefer gl.DeleteShader(shader);
 
         const ptr: [*c]const u8 = src.ptr;
-        const len: c_uint = @intCast(src.len);
-        gl.ShaderSource(shader, 1, @ptrCast(&ptr), @ptrCast(&len));
+        const len: i32 = @intCast(src.len);
+        gl.ShaderSource(shader, 1, &ptr, &len);
         gl.CompileShader(shader);
 
         var status: [1]i32 = undefined;
@@ -887,12 +926,12 @@ pub const Renderer = struct {
     pub fn drawMesh(_: *Self, view_proj: Mat4, mesh: Mesh, model: Mat4, texture: Texture) void {
         if (mesh.count == 0) return;
 
-        gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
+        gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, &view_proj);
         gl.Uniform1i(loc.texture, 0);
 
         gl.ActiveTexture(gl.TEXTURE0);
         gl.BindTexture(gl.TEXTURE_2D, texture.id);
-        gl.UniformMatrix4fv(loc.model, 1, gl.FALSE, @ptrCast(&model));
+        gl.UniformMatrix4fv(loc.model, 1, gl.FALSE, &model);
 
         gl.BindVertexArray(mesh.vao);
         if (mesh.indexed) {
@@ -905,7 +944,7 @@ pub const Renderer = struct {
     pub fn drawMeshes(_: *Self, view_proj: Mat4, mesh: Mesh, models: []const Mat4, texture: Texture) void {
         if (mesh.count == 0) return;
 
-        gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
+        gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, &view_proj);
         gl.Uniform1i(loc.texture, 0);
 
         gl.ActiveTexture(gl.TEXTURE0);
@@ -913,7 +952,7 @@ pub const Renderer = struct {
 
         gl.BindVertexArray(mesh.vao);
         for (models) |model| {
-            gl.UniformMatrix4fv(loc.model, 1, gl.FALSE, @ptrCast(&model));
+            gl.UniformMatrix4fv(loc.model, 1, gl.FALSE, &model);
             if (mesh.indexed) {
                 gl.DrawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_INT, 0);
             } else {
@@ -925,12 +964,12 @@ pub const Renderer = struct {
     pub fn drawCubemap(_: *Self, view_proj: Mat4, mesh: Mesh, model: Mat4, cubemap: Cubemap) void {
         if (mesh.count == 0) return;
 
-        gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
+        gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, &view_proj);
         gl.Uniform1i(loc.texture, 0);
 
         gl.ActiveTexture(gl.TEXTURE0);
         gl.BindTexture(gl.TEXTURE_CUBE_MAP, cubemap.id);
-        gl.UniformMatrix4fv(loc.model, 1, gl.FALSE, @ptrCast(&model));
+        gl.UniformMatrix4fv(loc.model, 1, gl.FALSE, &model);
 
         gl.BindVertexArray(mesh.vao);
         if (mesh.indexed) {
@@ -943,7 +982,7 @@ pub const Renderer = struct {
     pub fn drawCubemaps(_: *Self, view_proj: Mat4, mesh: Mesh, models: []const Mat4, cubemap: Cubemap) void {
         if (mesh.count == 0) return;
 
-        gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
+        gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, &view_proj);
         gl.Uniform1i(loc.texture, 0);
 
         gl.ActiveTexture(gl.TEXTURE0);
@@ -951,7 +990,7 @@ pub const Renderer = struct {
 
         gl.BindVertexArray(mesh.vao);
         for (models) |model| {
-            gl.UniformMatrix4fv(loc.model, 1, gl.FALSE, @ptrCast(&model));
+            gl.UniformMatrix4fv(loc.model, 1, gl.FALSE, &model);
             if (mesh.indexed) {
                 gl.DrawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_INT, 0);
             } else {
