@@ -16,6 +16,10 @@
             .url = "https://github.com/zig-gamedev/zmath/archive/eec8bcae9c4be03b773be0238a073aea4fad175e.tar.gz",
             .hash = "zmath-0.11.0-dev-wjwivZkvAwAC16QJ7vf1T2tYJl3o9L73TNfSayLu1YfH",
         },
+        .vst3c = .{
+            .url = "git+https://github.com/steinbergmedia/vst3_c_api.git#93a116f7c6c52a317ec3aaee9b13789068b5234e",
+            .hash = "N-V-__8AAEHCAwAxYjXA-vPZ7iVZWZBVcSgvsw9_Ej1KeS0v",
+        },
     },
     .paths = .{
         "build.zig",

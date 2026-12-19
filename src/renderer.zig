@@ -1,4 +1,5 @@
 const std = @import("std");
+const math = std.math;
 const mem = std.mem;
 const log = std.log;
 
@@ -8,12 +9,20 @@ const zm = @import("zmath");
 
 const Window = @import("windows.zig").Window;
 
+/// [0  1   2  3]
+/// [4  5   6  7]
+/// [8  9  10 11]
+/// [12 13 14 15]
 pub const Mat4 = [16]f32;
+/// {x, y, z}
+pub const Vec3 = [3]f32;
+/// {r, g, b, a}
 pub const Rgba8 = [4]u8;
+/// {r, g, b, a}
 pub const RgbaF32 = [4]f32;
 
 // helper functions for zmath
-fn faceNormal(a: [3]f32, b: [3]f32, c: [3]f32) zm.Vec {
+fn faceNormal(a: Vec3, b: Vec3, c: Vec3) zm.Vec {
     const pa = zm.loadArr3(a);
     return zm.cross3(zm.loadArr3(b) - pa, zm.loadArr3(c) - pa);
 }
@@ -27,18 +36,276 @@ fn logSdlError() void {
     log.err("[SDL] error: {s}", .{sdl.SDL_GetError()});
 }
 
+/// {x, y, width, height}
+pub const Viewport = [4]i32;
+
 pub const Vertex = extern struct {
+    /// {x, y, z}
     pos: [3]f32,
+    /// {u, v}
     uv: [2]f32 = .{ 0.0, 0.0 },
+    /// {x, y, z}
     normal: [3]f32 = .{ 0.0, 0.0, 0.0 },
 };
 
-const Image = struct {
+pub const Func = enum(u32) {
+    Never = gl.NEVER,
+    Less = gl.LESS,
+    Equal = gl.EQUAL,
+    LessEqual = gl.LEQUAL,
+    Greater = gl.GREATER,
+    NotEqual = gl.NOTEQUAL,
+    GreaterEqual = gl.GEQUAL,
+    Always = gl.ALWAYS,
+};
+
+const TextureWrap = enum(u32) {
+    Repeat = gl.REPEAT,
+    Clamp = gl.CLAMP_TO_EDGE,
+    LitBorder = gl.CLAMP_TO_BORDER,
+};
+
+pub const TextureFormat = enum(u32) {
+    R8 = gl.R8,
+    Rg8 = gl.RG8,
+    Rgba8 = gl.RGBA8,
+    Srgb8Alpha8 = gl.SRGB8_ALPHA8,
+
+    R16F = gl.R16F,
+    Rg16F = gl.RG16F,
+    Rgba16F = gl.RGBA16F,
+    R32F = gl.R32F,
+    Rgba32F = gl.RGBA32F,
+
+    Depth16 = gl.DEPTH_COMPONENT16,
+    Depth24 = gl.DEPTH_COMPONENT24,
+    Depth32F = gl.DEPTH_COMPONENT32F,
+    Depth24Stencil8 = gl.DEPTH24_STENCIL8,
+
+    pub fn isDepth(self: TextureFormat) bool {
+        return switch (self) {
+            .Depth16, .Depth24, .Depth32F, .Depth24Stencil8 => true,
+            else => false,
+        };
+    }
+
+    pub fn glUploadFormat(self: TextureFormat) u32 {
+        return switch (self) {
+            .R8, .R16F, .R32F => gl.RED,
+            .Rg8, .Rg16F => gl.RG,
+            .Rgba8, .Srgb8Alpha8, .Rgba16F, .Rgba32F => gl.RGBA,
+            .Depth16, .Depth24, .Depth32F => gl.DEPTH_COMPONENT,
+            .Depth24Stencil8 => gl.DEPTH_STENCIL,
+        };
+    }
+
+    pub fn glUploadType(self: TextureFormat) u32 {
+        return switch (self) {
+            .R8, .Rg8, .Rgba8, .Srgb8Alpha8 => gl.UNSIGNED_BYTE,
+            .R16F, .Rg16F, .Rgba16F, .R32F, .Rgba32F, .Depth32F => gl.FLOAT,
+            .Depth16 => gl.UNSIGNED_SHORT,
+            .Depth24 => gl.UNSIGNED_INT,
+            .Depth24Stencil8 => gl.UNSIGNED_INT_24_8,
+        };
+    }
+};
+
+pub const CubeFace = enum(u32) {
+    Front = gl.TEXTURE_CUBE_MAP_NEGATIVE_Z,
+    Back = gl.TEXTURE_CUBE_MAP_POSITIVE_Z,
+    Left = gl.TEXTURE_CUBE_MAP_NEGATIVE_X,
+    Right = gl.TEXTURE_CUBE_MAP_POSITIVE_X,
+    Top = gl.TEXTURE_CUBE_MAP_POSITIVE_Y,
+    Bottom = gl.TEXTURE_CUBE_MAP_NEGATIVE_Y,
+
+    pub const all = [_]CubeFace{ .Right, .Left, .Top, .Bottom, .Back, .Front };
+
+    pub fn glTarget(self: CubeFace) u32 {
+        return @intFromEnum(self);
+    }
+
+    pub fn index(self: CubeFace) u32 {
+        return @intFromEnum(self) - gl.TEXTURE_CUBE_MAP_POSITIVE_X;
+    }
+
+    pub fn dir(self: CubeFace) Vec3 {
+        return switch (self) {
+            .Right => .{ 1, 0, 0 },
+            .Left => .{ -1, 0, 0 },
+            .Top => .{ 0, 1, 0 },
+            .Bottom => .{ 0, -1, 0 },
+            .Back => .{ 0, 0, 1 },
+            .Front => .{ 0, 0, -1 },
+        };
+    }
+
+    pub fn up(self: CubeFace) Vec3 {
+        return switch (self) {
+            .Top => .{ 0, 0, 1 },
+            .Bottom => .{ 0, 0, -1 },
+            else => .{ 0, -1, 0 },
+        };
+    }
+};
+
+pub const TextureFilter = enum { Nearest, Linear };
+
+pub const TextureOptions = struct {
+    filter: TextureFilter = .Linear,
+    mipmaps: bool = true,
+    repeat: bool = true,
+    srgb: bool = false,
+
+    fn internalFormat(options: TextureOptions) TextureFormat {
+        return if (options.srgb) .Srgb8Alpha8 else .Rgba8;
+    }
+};
+
+pub const TextureTargetOptions = struct {
+    filter: TextureFilter = .Linear,
+    mipmaps: bool = false,
+    compare: ?Func = null,
+    border_lit: bool = false,
+};
+
+fn genTexture(target: u32) u32 {
+    var id: u32 = 0;
+    gl.GenTextures(1, @ptrCast(&id));
+    gl.BindTexture(target, id);
+    return id;
+}
+
+fn setSampler(target: u32, filter: TextureFilter, mipmaps: bool, wrap_mode: TextureWrap, compare: ?Func) void {
+    // cube lookup by direction (no border to sample)
+    const is_cube = target == gl.TEXTURE_CUBE_MAP or target == gl.TEXTURE_CUBE_MAP_ARRAY;
+    const wrap = if (is_cube and wrap_mode == .LitBorder) TextureWrap.Clamp else wrap_mode;
+
+    const mag: i32 = if (filter == .Linear) gl.LINEAR else gl.NEAREST;
+    const min: i32 = switch (filter) {
+        .Linear => if (mipmaps) gl.LINEAR_MIPMAP_LINEAR else gl.LINEAR,
+        .Nearest => if (mipmaps) gl.NEAREST_MIPMAP_NEAREST else gl.NEAREST,
+    };
+    const gl_wrap: i32 = @intCast(@intFromEnum(wrap));
+
+    gl.TexParameteri(target, gl.TEXTURE_WRAP_S, gl_wrap);
+    gl.TexParameteri(target, gl.TEXTURE_WRAP_T, gl_wrap);
+    if (is_cube) gl.TexParameteri(target, gl.TEXTURE_WRAP_R, gl_wrap);
+    gl.TexParameteri(target, gl.TEXTURE_MIN_FILTER, min);
+    gl.TexParameteri(target, gl.TEXTURE_MAG_FILTER, mag);
+
+    if (wrap == .LitBorder) {
+        const border = [4]f32{ 1, 1, 1, 1 };
+        gl.TexParameterfv(target, gl.TEXTURE_BORDER_COLOR, &border);
+    }
+    if (compare) |func| {
+        gl.TexParameteri(target, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+        gl.TexParameteri(target, gl.TEXTURE_COMPARE_FUNC, @intCast(@intFromEnum(func)));
+    }
+    if (mipmaps) gl.GenerateMipmap(target);
+}
+
+pub const Framebuffer = struct {
+    id: u32 = 0,
+
+    const Self = @This();
+    pub const max_color = 8;
+
+    pub fn init() Self {
+        var fb: Self = .{};
+        gl.GenFramebuffers(1, @ptrCast(&fb.id));
+        return fb;
+    }
+
+    pub fn deinit(self: *Self) void {
+        if (self.id != 0) gl.DeleteFramebuffers(1, @ptrCast(&self.id));
+        self.* = .{};
+    }
+
+    // 2D Textures
+
+    pub fn color(self: Self, slot: u32, tex: Texture) void {
+        std.debug.assert(tex.kind == .Tex2D and !tex.format.isDepth() and slot < max_color);
+        self.bind();
+        gl.FramebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + slot, gl.TEXTURE_2D, tex.id, 0);
+    }
+
+    pub fn depth(self: Self, tex: Texture) void {
+        std.debug.assert(tex.kind == .Tex2D and tex.format.isDepth());
+        self.bind();
+        gl.FramebufferTexture2D(gl.FRAMEBUFFER, depthPoint(tex.format), gl.TEXTURE_2D, tex.id, 0);
+    }
+
+    // One face of a Cubemap
+
+    pub fn colorFace(self: Self, slot: u32, cube: Texture, face: CubeFace) void {
+        std.debug.assert(cube.kind == .Cube and !cube.format.isDepth() and slot < max_color);
+        self.bind();
+        gl.FramebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + slot, face.glTarget(), cube.id, 0);
+    }
+
+    pub fn depthFace(self: Self, cube: Texture, face: CubeFace) void {
+        std.debug.assert(cube.kind == .Cube and cube.format.isDepth());
+        self.bind();
+        gl.FramebufferTexture2D(gl.FRAMEBUFFER, depthPoint(cube.format), face.glTarget(), cube.id, 0);
+    }
+
+    // One layer of an array. layer - cube *6 + face for CubeArray
+
+    pub fn colorLayer(self: Self, slot: u32, array: TextureArray, layer: u32) void {
+        std.debug.assert(!array.format.isDepth() and layer < array.layers and slot < max_color);
+        self.bind();
+        gl.FramebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + slot, array.id, 0, @intCast(layer));
+    }
+
+    pub fn depthLayer(self: Self, array: TextureArray, layer: u32) void {
+        std.debug.assert(array.format.isDepth() and layer < array.layers);
+        self.bind();
+        gl.FramebufferTextureLayer(gl.FRAMEBUFFER, depthPoint(array.format), array.id, 0, @intCast(layer));
+    }
+
+    /// color_count = 0 means depth only
+    /// only call once after first attachments
+    pub fn finish(self: Self, color_count: u32) !void {
+        std.debug.assert(color_count <= max_color);
+        self.bind();
+
+        if (color_count == 0) {
+            gl.DrawBuffer(gl.NONE);
+            gl.ReadBuffer(gl.NONE);
+        } else {
+            var bufs: [max_color]u32 = undefined;
+            for (0..color_count) |i| bufs[i] = gl.COLOR_ATTACHMENT0 + @as(u32, @intCast(i));
+            gl.DrawBuffers(@intCast(color_count), &bufs);
+        }
+
+        const status = gl.CheckFramebufferStatus(gl.FRAMEBUFFER);
+        if (status != gl.FRAMEBUFFER_COMPLETE) {
+            log.err("framebuffer incomplete: 0x{x}", .{status});
+            return error.FramebufferIncomplete;
+        }
+    }
+
+    fn bind(self: Self) void {
+        gl.BindFramebuffer(gl.FRAMEBUFFER, self.id);
+    }
+
+    fn depthPoint(format: TextureFormat) u32 {
+        return if (format == .Depth24Stencil8) gl.DEPTH_STENCIL_ATTACHMENT else gl.DEPTH_ATTACHMENT;
+    }
+};
+
+pub const Image = struct {
     width: u32,
     height: u32,
-    pixels: []u8, // RGBA8, packed, owned
+    /// RGBA8, packed, owned
+    pixels: []u8,
 
-    fn decode(allocator: mem.Allocator, codec: Texture.Codec, data: []const u8) !Image {
+    pub const Codec = enum {
+        Png,
+        Bmp,
+    };
+
+    pub fn decode(allocator: mem.Allocator, codec: Codec, data: []const u8) !Image {
         const io = sdl.SDL_IOFromConstMem(data.ptr, data.len) orelse {
             logSdlError();
             return error.ImageLoadFailed;
@@ -61,401 +328,224 @@ const Image = struct {
         const w: usize = @intCast(surf.*.w);
         const h: usize = @intCast(surf.*.h);
         if (@as(usize, @intCast(surf.*.pitch)) != w * 4) return error.UnexpectedPitch;
-
+        const pitch: usize = @intCast(surf.*.pitch);
         const copy = try allocator.alloc(u8, w * h * 4);
+        errdefer allocator.free(copy);
         const src: [*]const u8 = @ptrCast(surf.*.pixels.?);
-        @memcpy(copy, src[0 .. w * h * 4]);
+        for (0..h) |y| @memcpy(copy[y * w * 4 ..][0 .. w * 4], src[y * pitch ..][0 .. w * 4]);
         return .{ .width = @intCast(w), .height = @intCast(h), .pixels = copy };
     }
 
-    fn deinit(self: Image, allocator: mem.Allocator) void {
+    pub fn deinit(self: Image, allocator: mem.Allocator) void {
         allocator.free(self.pixels);
     }
 };
 
-pub const Cubemap = struct {
-    id: c_uint,
-    size: u32,
+pub const TextureArray = struct {
+    id: u32,
+    kind: Kind,
+    format: TextureFormat,
+    width: u32,
+    height: u32,
+    /// CubeArray is cubes * 6 for the amount of layers
+    layers: u32,
 
-    pub const Filter = enum {
-        Nearest,
-        Linear,
-    };
-
-    pub const Options = struct {
-        filter: Filter = .Linear,
-        mipmaps: bool = true,
-        repeat: bool = true,
+    pub const Kind = enum(u32) {
+        Array2D = gl.TEXTURE_2D_ARRAY,
+        CubeArray = gl.TEXTURE_CUBE_MAP_ARRAY,
     };
 
     const Self = @This();
 
-    pub const faces = [_]c_uint{
-        gl.TEXTURE_CUBE_MAP_POSITIVE_X,
-        gl.TEXTURE_CUBE_MAP_NEGATIVE_X,
-        gl.TEXTURE_CUBE_MAP_POSITIVE_Y,
-        gl.TEXTURE_CUBE_MAP_NEGATIVE_Y,
-        gl.TEXTURE_CUBE_MAP_POSITIVE_Z,
-        gl.TEXTURE_CUBE_MAP_NEGATIVE_Z,
-    };
-
-    pub fn fromRgba8Faces(size: u32, face_pixels: [6][]const u8, options: Options) Self {
-        var id: c_uint = 0;
-        gl.GenTextures(1, @ptrCast(&id));
-        gl.BindTexture(gl.TEXTURE_CUBE_MAP, id);
-
-        gl.PixelStorei(gl.UNPACK_ALIGNMENT, 1);
-        for (faces, face_pixels) |target, pixels| {
-            std.debug.assert(pixels.len == @as(usize, size) * size * 4);
-            gl.TexImage2D(
-                target,
-                0,
-                gl.RGBA8,
-                @intCast(size),
-                @intCast(size),
-                0,
-                gl.RGBA,
-                gl.UNSIGNED_BYTE,
-                pixels.ptr,
-            );
+    /// Array2D only
+    pub fn fromRgba8(width: u32, height: u32, layers: []const []const u8, options: Texture.Options) Self {
+        const kind = Kind.Array2D;
+        const target = @intFromEnum(kind);
+        const format = options.internalFormat();
+        const id = genTexture(@intFromEnum(kind));
+        image3D(kind, format, width, height, @intCast(layers.len), null);
+        for (layers, 0..) |layer, i| {
+            std.debug.assert(layer.len == @as(usize, width) * height * 4);
+            gl.TexSubImage3D(target, 0, 0, 0, @intCast(i), @intCast(width), @intCast(height), 1, gl.RGBA, gl.UNSIGNED_BYTE, layer.ptr);
         }
-
-        const wrap: c_int = if (options.repeat) gl.REPEAT else gl.CLAMP_TO_EDGE;
-        const mag: c_int = if (options.filter == .Linear) gl.LINEAR else gl.NEAREST;
-        const min: c_int = switch (options.filter) {
-            .Linear => if (options.mipmaps) gl.LINEAR_MIPMAP_LINEAR else gl.LINEAR,
-            .Nearest => if (options.mipmaps) gl.NEAREST_MIPMAP_NEAREST else gl.NEAREST,
-        };
-        gl.TexParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, wrap);
-        gl.TexParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, wrap);
-        gl.TexParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_R, wrap);
-        gl.TexParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, min);
-        gl.TexParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, mag);
-        if (options.mipmaps) gl.GenerateMipmap(gl.TEXTURE_CUBE_MAP);
-
+        setSampler(target, options.filter, options.mipmaps, if (options.repeat) .Repeat else .Clamp, null);
         return .{
             .id = id,
-            .size = size,
+            .kind = kind,
+            .format = format,
+            .width = width,
+            .height = height,
+            .layers = @intCast(layers.len),
         };
     }
 
-    pub fn fromRgba8Atlas(allocator: mem.Allocator, width: usize, height: usize, pixels: []const u8, uv_coords: [6][4]f32, options: Options) !Self {
-        var size: ?usize = null;
-        var px: [6][4]usize = undefined;
-        for (uv_coords, 0..) |r, f| {
-            const x0: usize = @intFromFloat(@round(r[0] * @as(f32, @floatFromInt(width))));
-            const y0: usize = @intFromFloat(@round(r[1] * @as(f32, @floatFromInt(height))));
-            const x1: usize = @intFromFloat(@round(r[2] * @as(f32, @floatFromInt(width))));
-            const y1: usize = @intFromFloat(@round(r[3] * @as(f32, @floatFromInt(height))));
-
-            if (x1 <= x0 or y1 <= y0 or x1 > width or y1 > height) return error.BadFaceRect;
-            if (x1 - x0 != y1 - y0) return error.CubemapFaceIsNotSquare;
-            if (size) |s| {
-                if (s != x1 - x0) return error.CubemapFaceDoesNotMatch;
-            } else size = x1 - x0;
-
-            px[f] = .{ x0, y0, x1, y1 };
-        }
-
-        const sz = size.?;
-        const face_bytes = sz * sz * 4;
-        const buf = try allocator.alloc(u8, face_bytes * 6);
-        defer allocator.free(buf);
-
-        var slices: [6][]const u8 = undefined;
-        for (px, 0..) |p, f| {
-            for (0..sz) |y| {
-                const s = ((p[1] + y) * width + p[0]) * 4;
-                const d = f * face_bytes + y * sz * 4;
-                @memcpy(buf[d..][0 .. sz * 4], pixels[s..][0 .. sz * 4]);
-            }
-            slices[f] = buf[f * face_bytes ..][0..face_bytes];
-        }
-        return fromRgba8Faces(@intCast(sz), slices, options);
+    /// Array2D -> count = layers. CubeArray -> count = cube count
+    pub fn empty(kind: Kind, width: u32, height: u32, count: u32, format: TextureFormat, options: TextureTargetOptions) Self {
+        std.debug.assert(kind != .CubeArray or width == height);
+        const layers = if (kind == .CubeArray) count * 6 else count;
+        const id = genTexture(@intFromEnum(kind));
+        image3D(kind, format, width, height, layers, null);
+        setSampler(@intFromEnum(kind), options.filter, options.mipmaps, if (options.border_lit) .LitBorder else .Clamp, options.compare);
+        return .{ .id = id, .kind = kind, .format = format, .width = width, .height = height, .layers = layers };
     }
 
-    pub fn fromBmpAtlas(allocator: mem.Allocator, data: []const u8, uv_coords: [6][4]f32, options: Options) !Self {
-        const io = sdl.SDL_IOFromConstMem(data.ptr, data.len) orelse {
-            logSdlError();
-            return error.ImageLoadFailed;
-        };
-
-        const loaded = sdl.SDL_LoadBMP_IO(io, true) orelse {
-            logSdlError();
-            return error.ImageLoadFailed;
-        };
-        defer sdl.SDL_DestroySurface(loaded);
-
-        const surf = sdl.SDL_ConvertSurface(loaded, sdl.SDL_PIXELFORMAT_RGBA32) orelse {
-            logSdlError();
-            return error.ImageConvertFailed;
-        };
-        defer sdl.SDL_DestroySurface(surf);
-
-        const w: usize = @intCast(surf.*.w);
-        const h: usize = @intCast(surf.*.h);
-        if (@as(usize, @intCast(surf.*.pitch)) != w * 4) return error.UnexpectedPitch;
-
-        const bytes: [*]const u8 = @ptrCast(surf.*.pixels.?);
-
-        return fromRgba8Atlas(allocator, w, h, bytes[0 .. w * h * 4], uv_coords, options);
-    }
-
-    pub fn fromPngAtlas(allocator: mem.Allocator, data: []const u8, uv_coords: [6][4]f32, options: Options) !Self {
-        const io = sdl.SDL_IOFromConstMem(data.ptr, data.len) orelse {
-            logSdlError();
-            return error.ImageLoadFailed;
-        };
-
-        const loaded = sdl.SDL_LoadPNG_IO(io, true) orelse {
-            logSdlError();
-            return error.ImageLoadFailed;
-        };
-        defer sdl.SDL_DestroySurface(loaded);
-
-        const surf = sdl.SDL_ConvertSurface(loaded, sdl.SDL_PIXELFORMAT_RGBA32) orelse {
-            logSdlError();
-            return error.ImageConvertFailed;
-        };
-        defer sdl.SDL_DestroySurface(surf);
-
-        const w: usize = @intCast(surf.*.w);
-        const h: usize = @intCast(surf.*.h);
-        if (@as(usize, @intCast(surf.*.pitch)) != w * 4) return error.UnexpectedPitch;
-
-        const bytes: [*]const u8 = @ptrCast(surf.*.pixels.?);
-
-        return fromRgba8Atlas(allocator, w, h, bytes[0 .. w * h * 4], uv_coords, options);
-    }
-
-    pub fn fromBmpFaces(allocator: mem.Allocator, data: [6][]const u8, options: Options) !Self {
-        var loaded: [6]*sdl.SDL_Surface = undefined;
-        var count: usize = 0;
-
-        errdefer {
-            for (loaded[0..count]) |surf| sdl.SDL_DestroySurface(surf);
-        }
-
-        for (0..6) |f| {
-            const io = sdl.SDL_IOFromConstMem(data[f].ptr, data[f].len) orelse {
-                logSdlError();
-                return error.ImageLoadFailed;
-            };
-            loaded[f] = sdl.SDL_LoadBMP_IO(io, true) orelse {
-                logSdlError();
-                return error.ImageLoadFailed;
-            };
-            count += 1;
-        }
-
-        count = 0;
-        return fromSurfaces(allocator, loaded, options);
-    }
-
-    pub fn fromPngFaces(allocator: mem.Allocator, data: [6][]const u8, options: Options) !Self {
-        var loaded: [6]*sdl.SDL_Surface = undefined;
-        var count: usize = 0;
-
-        errdefer {
-            for (loaded[0..count]) |surf| sdl.SDL_DestroySurface(surf);
-        }
-
-        for (0..6) |f| {
-            const io = sdl.SDL_IOFromConstMem(data[f].ptr, data[f].len) orelse {
-                logSdlError();
-                return error.ImageLoadFailed;
-            };
-            loaded[f] = sdl.SDL_LoadPNG_IO(io, true) orelse {
-                logSdlError();
-                return error.ImageLoadFailed;
-            };
-
-            count += 1;
-        }
-
-        count = 0;
-        return fromSurfaces(allocator, loaded, options);
-    }
-
-    pub fn checkerboard(comptime cells: usize, on_col: Rgba8, off_col: Rgba8) Self {
-        const dim = cells * cells;
-        var px: [6][dim * dim * 4]u8 = undefined;
-        var slices: [6][]const u8 = undefined;
-
-        for (0..6) |f| {
-            for (0..dim) |y| {
-                for (0..dim) |x| {
-                    const on = ((x / cells) + (y / cells)) % 2 == 0;
-                    const i = (y * dim + x) * 4;
-                    px[f][i..][0..4].* = if (on) on_col else off_col;
-                }
-            }
-            slices[f] = &px[f];
-        }
-        return fromRgba8Faces(@intCast(dim), slices, .{
-            .filter = .Nearest,
-            .mipmaps = false,
-            .repeat = false,
-        });
-    }
-
-    pub fn solidFaces(cols: [6]Rgba8) Self {
-        var slices: [6][]const u8 = undefined;
-        for (0..6) |f| slices[f] = &cols[f];
-        return fromRgba8Faces(1, slices, .{
-            .filter = .Nearest,
-            .mipmaps = false,
-            .repeat = false,
-        });
-    }
-
-    pub fn solid(col: Rgba8) Self {
-        return solidFaces(.{ col, col, col, col, col, col });
+    pub fn cubes(self: Self) u32 {
+        std.debug.assert(self.kind == .CubeArray);
+        return self.layers / 6;
     }
 
     pub fn deinit(self: Self) void {
         gl.DeleteTextures(1, @ptrCast(&self.id));
     }
 
-    fn fromSurfaces(allocator: mem.Allocator, loaded: [6]*sdl.SDL_Surface, options: Options) !Self {
-        defer {
-            for (loaded) |raw| sdl.SDL_DestroySurface(raw);
-        }
-
-        var buffers: [6][]u8 = undefined;
-        var slices: [6][]const u8 = undefined;
-        var allocated: usize = 0;
-
-        errdefer {
-            for (buffers[0..allocated]) |buf| allocator.free(buf);
-        }
-
-        var expected_size: ?usize = null;
-
-        for (0..6) |f| {
-            const surf = sdl.SDL_ConvertSurface(loaded[f], sdl.SDL_PIXELFORMAT_RGBA32) orelse {
-                logSdlError();
-                return error.ImageConvertFailed;
-            };
-            defer sdl.SDL_DestroySurface(surf);
-
-            const w: usize = @intCast(surf.*.w);
-            const h: usize = @intCast(surf.*.h);
-            if (@as(usize, @intCast(surf.*.pitch)) != w * 4) return error.UnexpectedPitch;
-            if (w != h) return error.CubemapFaceIsNotSquare;
-
-            if (expected_size) |s| {
-                if (s != w) return error.CubemapFaceDoesNotMatch;
-            } else {
-                expected_size = w;
-            }
-
-            const byte_len = w * h * 4;
-            const copy = try allocator.alloc(u8, byte_len);
-            const src_ptr: [*]const u8 = @ptrCast(surf.*.pixels.?);
-            @memcpy(copy, src_ptr[0..byte_len]);
-
-            buffers[f] = copy;
-            slices[f] = copy;
-            allocated += 1;
-        }
-
-        const cubemap = fromRgba8Faces(@intCast(expected_size.?), slices, options);
-
-        for (buffers[0..allocated]) |buf| allocator.free(buf);
-
-        return cubemap;
+    fn image3D(kind: Kind, format: TextureFormat, width: u32, height: u32, depth: u32, pixels: ?*const anyopaque) void {
+        gl.TexImage3D(
+            @intFromEnum(kind),
+            0,
+            @intCast(@intFromEnum(format)),
+            @intCast(width),
+            @intCast(height),
+            @intCast(depth),
+            0,
+            format.glUploadFormat(),
+            format.glUploadType(),
+            pixels,
+        );
     }
 };
 
 pub const Texture = struct {
     id: u32,
+    kind: Kind,
+    format: TextureFormat,
     width: u32,
     height: u32,
 
-    pub const Filter = enum {
-        Nearest,
-        Linear,
-    };
-
-    pub const Options = struct {
-        filter: Filter = .Linear,
-        mipmaps: bool = true,
-        repeat: bool = true,
+    pub const Kind = enum(u32) {
+        Tex2D = gl.TEXTURE_2D,
+        Cube = gl.TEXTURE_CUBE_MAP,
     };
 
     const Self = @This();
 
-    pub fn fromRgba8(width: u32, height: u32, pixels: []const u8, options: Options) Self {
+    // 2D Texture
+
+    pub fn fromRgba8(width: u32, height: u32, pixels: []const u8, options: TextureOptions) Self {
         std.debug.assert(pixels.len == @as(usize, width) * height * 4);
 
-        var id: u32 = 0;
-        gl.GenTextures(1, @ptrCast(&id));
-        gl.BindTexture(gl.TEXTURE_2D, id);
+        const kind = Kind.Tex2D;
+        const target = @intFromEnum(kind);
 
-        gl.PixelStorei(gl.UNPACK_ALIGNMENT, 1);
-        gl.TexImage2D(
-            gl.TEXTURE_2D,
-            0,
-            gl.RGBA8,
-            @intCast(width),
-            @intCast(height),
-            0,
-            gl.RGBA,
-            gl.UNSIGNED_BYTE,
-            pixels.ptr,
-        );
-
-        const wrap: i32 = if (options.repeat) gl.REPEAT else gl.CLAMP_TO_EDGE;
-        const mag: i32 = if (options.filter == .Linear) gl.LINEAR else gl.NEAREST;
-        const min: i32 = switch (options.filter) {
-            .Linear => if (options.mipmaps) gl.LINEAR_MIPMAP_LINEAR else gl.LINEAR,
-            .Nearest => if (options.mipmaps) gl.NEAREST_MIPMAP_NEAREST else gl.NEAREST,
-        };
-        gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
-        gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
-        gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, min);
-        gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, mag);
-        if (options.mipmaps) gl.GenerateMipmap(gl.TEXTURE_2D);
-
+        const format = options.internalFormat();
+        const id = genTexture(target);
+        image2D(target, format, width, height, pixels.ptr);
+        setSampler(target, options.filter, options.mipmaps, if (options.repeat) .Repeat else .Clamp, null);
         return .{
             .id = id,
+            .kind = kind,
+            .format = format,
             .width = width,
             .height = height,
         };
     }
 
-    pub fn fromBmp(data: []const u8, options: Options) !Self {
-        const io = sdl.SDL_IOFromConstMem(data.ptr, data.len) orelse {
-            logSdlError();
-            return error.ImageLoadFailed;
-        };
-
-        const loaded = sdl.SDL_LoadBMP_IO(io, true) orelse {
-            logSdlError();
-            return error.ImageLoadFailed;
-        };
-        defer sdl.SDL_DestroySurface(loaded);
-
-        return fromSurface(loaded, options);
+    pub fn fromImage(img: Image, options: TextureOptions) Self {
+        return fromRgba8(img.width, img.height, img.pixels, options);
     }
 
-    pub fn fromPng(data: []const u8, options: Options) !Self {
-        const io = sdl.SDL_IOFromConstMem(data.ptr, data.len) orelse {
-            logSdlError();
-            return error.ImageLoadFailed;
-        };
+    // Cube Map Texture
 
-        const loaded = sdl.SDL_LoadPNG_IO(io, true) orelse {
-            logSdlError();
-            return error.ImageLoadFailed;
+    pub fn cubeFromRgba8(size: u32, faces: [6][]const u8, options: TextureOptions) Self {
+        const kind = Kind.Cube;
+        const target = @intFromEnum(kind);
+        const format = options.internalFormat();
+        const id = genTexture(target);
+        for (CubeFace.all, faces) |face_target, face| {
+            std.debug.assert(face.len == @as(usize, size) * size * 4);
+            image2D(face_target.glTarget(), format, size, size, face.ptr);
+        }
+        setSampler(target, options.filter, options.mipmaps, .Clamp, null);
+        return .{
+            .id = id,
+            .kind = kind,
+            .format = format,
+            .width = size,
+            .height = size,
         };
-        defer sdl.SDL_DestroySurface(loaded);
-
-        return fromSurface(loaded, options);
     }
 
-    pub fn checkerboard(comptime cells: usize, on_col: Rgba8, off_col: Rgba8) Self {
+    pub fn cubeFromImages(images: [6]Image, options: TextureOptions) !Self {
+        const size = images[0].width;
+        var faces: [6][]const u8 = undefined;
+        for (images, 0..) |img, face| {
+            if (img.width != img.height) return error.CubemapFaceIsNotSquare;
+            if (img.width != size) return error.CubemapFaceDoesNotMatch;
+            faces[face] = img.pixels;
+        }
+        return cubeFromRgba8(size, faces, options);
+    }
+
+    /// uv_rect = {u0, v0, u1, v1}
+    pub fn cubeFromAtlas(img: Image, uv_rects: [6][4]f32, options: TextureOptions) !Self {
+        const kind = Kind.Cube;
+        const target = @intFromEnum(kind);
+        var rects: [6][4]u32 = undefined;
+        var size: u32 = 0;
+        for (uv_rects, 0..) |r, i| {
+            const x0 = uvToPixel(r[0], img.width);
+            const y0 = uvToPixel(r[1], img.height);
+            const x1 = uvToPixel(r[2], img.width);
+            const y1 = uvToPixel(r[3], img.height);
+            if (x1 <= x0 or y1 <= y0) return error.BadFaceRect;
+            if (x1 - x0 != y1 - y0) return error.CubemapFaceIsNotSquare;
+            if (i == 0) size = x1 - x0 else if (size != x1 - x0) return error.CubemapFaceDoesNotMatch;
+            rects[i] = .{ x0, y0, x1, y1 };
+        }
+
+        const format = options.internalFormat();
+        const id = genTexture(target);
+        gl.PixelStorei(gl.UNPACK_ROW_LENGTH, @intCast(img.width));
+        for (CubeFace.all, rects) |face_target, rect| {
+            gl.PixelStorei(gl.UNPACK_SKIP_PIXELS, @intCast(rect[0]));
+            gl.PixelStorei(gl.UNPACK_SKIP_ROWS, @intCast(rect[1]));
+            image2D(face_target.glTarget(), format, size, size, img.pixels.ptr);
+        }
+        gl.PixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+        gl.PixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+        gl.PixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+
+        setSampler(target, options.filter, options.mipmaps, .Clamp, null);
+        return .{
+            .id = id,
+            .kind = kind,
+            .format = format,
+            .width = size,
+            .height = size,
+        };
+    }
+
+    // Render Targets
+
+    pub fn empty(width: u32, height: u32, format: TextureFormat, options: TextureTargetOptions) Self {
+        return emptyOfKind(.Tex2D, width, height, format, options);
+    }
+
+    pub fn emptyCube(size: u32, format: TextureFormat, options: TextureTargetOptions) Self {
+        return emptyOfKind(.Cube, size, size, format, options);
+    }
+
+    pub fn generateMipmaps(self: Self) void {
+        gl.BindTexture(@intFromEnum(self.kind), self.id);
+        gl.GenerateMipmap(@intFromEnum(self.kind));
+    }
+
+    // Placeholders
+
+    pub fn solid(kind: Kind, color: Rgba8) Self {
+        return fromSquare(kind, 1, &color, .{ .filter = .Nearest, .mipmaps = false, .repeat = false });
+    }
+
+    pub fn checkerboard(kind: Kind, comptime cells: usize, on_col: Rgba8, off_col: Rgba8) Self {
         const dim = cells * cells;
         var px: [dim * dim * 4]u8 = undefined;
         for (0..dim) |y| {
@@ -465,30 +555,62 @@ pub const Texture = struct {
                 px[i..][0..4].* = if (on) on_col else off_col;
             }
         }
-        return fromRgba8(dim, dim, &px, .{ .filter = .Nearest, .mipmaps = false });
-    }
-
-    pub fn solid(col: Rgba8) Self {
-        return fromRgba8(1, 1, &col, .{ .filter = .Nearest, .mipmaps = false, .repeat = false });
+        return fromSquare(kind, @intCast(dim), &px, .{ .filter = .Nearest, .mipmaps = false });
     }
 
     pub fn deinit(self: Self) void {
         gl.DeleteTextures(1, @ptrCast(&self.id));
     }
 
-    fn fromSurface(loaded: *sdl.SDL_Surface, options: Options) !Self {
-        const surf = sdl.SDL_ConvertSurface(loaded, sdl.SDL_PIXELFORMAT_RGBA32) orelse {
-            logSdlError();
-            return error.ImageConvertFailed;
+    // Internals
+
+    fn emptyOfKind(kind: Kind, width: u32, height: u32, format: TextureFormat, options: TextureTargetOptions) Self {
+        const target = @intFromEnum(kind);
+        const id = genTexture(target);
+        switch (kind) {
+            .Tex2D => image2D(gl.TEXTURE_2D, format, width, height, null),
+            .Cube => for (CubeFace.all) |face_target| image2D(face_target, format, width, height, null),
+        }
+        setSampler(
+            target,
+            options.filter,
+            options.mipmaps,
+            if (options.border_lit) .LitBorder else .Clamp,
+            options.compare,
+        );
+        return .{
+            .id = id,
+            .kind = kind,
+            .format = format,
+            .width = width,
+            .height = height,
         };
-        defer sdl.SDL_DestroySurface(surf);
+    }
 
-        const w: usize = @intCast(surf.*.w);
-        const h: usize = @intCast(surf.*.h);
-        if (@as(usize, @intCast(surf.*.pitch)) != w * 4) return error.UnexpectedPitch;
+    fn fromSquare(kind: Kind, size: u32, pixels: []const u8, options: TextureOptions) Self {
+        return switch (kind) {
+            .Tex2D => fromRgba8(size, size, pixels, options),
+            .Cube => cubeFromRgba8(size, .{ pixels, pixels, pixels, pixels, pixels, pixels }, options),
+        };
+    }
 
-        const bytes: [*]const u8 = @ptrCast(surf.*.pixels.?);
-        return fromRgba8(@intCast(w), @intCast(h), bytes[0 .. w * h * 4], options);
+    fn image2D(target: u32, format: TextureFormat, width: u32, height: u32, pixels: ?*const anyopaque) void {
+        gl.TexImage2D(
+            target,
+            0,
+            @intCast(@intFromEnum(format)),
+            @intCast(width),
+            @intCast(height),
+            0,
+            format.glUploadFormat(),
+            format.glUploadType(),
+            pixels,
+        );
+    }
+
+    fn uvToPixel(uv: f32, size_px: u32) u32 {
+        const size: f32 = @floatFromInt(size_px);
+        return @intFromFloat(math.clamp(@round(uv * size), 0, size));
     }
 };
 
@@ -513,6 +635,7 @@ pub const Mesh = struct {
     const Self = @This();
 
     pub fn init(allocator: mem.Allocator, vertices: []const Vertex, indices: ?[]const u32, options: Options) !Self {
+        if (indices) |idx| for (idx) |i| if (i >= vertices.len) return error.IndexOutOfRange;
         var mode = options.normal_gen;
         if (mode == .Auto) {
             mode = .Provided;
@@ -627,7 +750,7 @@ pub fn StorageBuffer(comptime T: type) type {
         id: u32 = 0,
         capacity: usize = 0,
 
-        pub const Usage = enum(c_uint) {
+        pub const Usage = enum(u32) {
             StreamDraw = gl.STREAM_DRAW,
             StreamRead = gl.STREAM_READ,
             StreamCopy = gl.STREAM_COPY,
@@ -643,7 +766,7 @@ pub fn StorageBuffer(comptime T: type) type {
 
         pub fn init() Self {
             var id: u32 = 0;
-            gl.GenBuffers(1, &id);
+            gl.GenBuffers(1, @ptrCast(&id));
             return .{ .id = id, .capacity = 0 };
         }
 
@@ -659,7 +782,7 @@ pub fn StorageBuffer(comptime T: type) type {
             if (data.len == 0) return;
 
             var prev_binding: i32 = 0;
-            gl.GetIntegerv(gl.SHADER_STORAGE_BUFFER_BINDING, &prev_binding);
+            gl.GetIntegerv(gl.SHADER_STORAGE_BUFFER_BINDING, @ptrCast(&prev_binding));
 
             gl.BindBuffer(gl.SHADER_STORAGE_BUFFER, self.id);
 
@@ -674,20 +797,21 @@ pub fn StorageBuffer(comptime T: type) type {
             gl.BindBuffer(gl.SHADER_STORAGE_BUFFER, @intCast(prev_binding));
         }
 
-        pub fn bindBase(self: Self, binding_index: usize) void {
+        pub fn bindBase(self: Self, binding_index: u32) void {
             gl.BindBufferBase(gl.SHADER_STORAGE_BUFFER, binding_index, self.id);
         }
     };
 }
 
 pub const Shader = struct {
-    program: c_uint,
+    program: u32,
 
     const Self = @This();
 
     pub fn init(allocator: mem.Allocator, vertex_srcs: []const []const u8, fragment_srcs: []const []const u8) !Self {
         if (vertex_srcs.len == 0 or fragment_srcs.len == 0) return error.MissingShaderSources;
 
+        // u32
         const program = gl.CreateProgram();
         errdefer gl.DeleteProgram(program);
 
@@ -716,7 +840,10 @@ pub const Shader = struct {
     }
 
     pub fn set(self: Self, name: [:0]const u8, value: anytype) void {
-        const l = self.loc(name);
+        self.setAt(self.loc(name), value);
+    }
+
+    pub fn setAt(self: Self, l: i32, value: anytype) void {
         if (l < 0) return;
 
         switch (@TypeOf(value)) {
@@ -739,15 +866,15 @@ pub const Shader = struct {
         gl.DeleteProgram(self.program);
     }
 
-    pub fn loc(self: Self, name: [:0]const u8) c_int {
+    pub fn loc(self: Self, name: [:0]const u8) i32 {
         return gl.GetUniformLocation(self.program, name.ptr);
     }
 
-    fn compile(allocator: mem.Allocator, kind: u32, src: []const u8) !c_uint {
+    fn compile(allocator: mem.Allocator, kind: u32, src: []const u8) !u32 {
         const shader = gl.CreateShader(kind);
         errdefer gl.DeleteShader(shader);
 
-        const ptr: [*]const u8 = src.ptr;
+        const ptr = src.ptr;
         const len: i32 = @intCast(src.len);
         gl.ShaderSource(shader, 1, @ptrCast(&ptr), @ptrCast(&len));
         gl.CompileShader(shader);
@@ -762,7 +889,7 @@ pub const Shader = struct {
         return shader;
     }
 
-    fn logShaderInfo(allocator: mem.Allocator, shader: c_uint) void {
+    fn logShaderInfo(allocator: mem.Allocator, shader: u32) void {
         var log_len: [1]i32 = .{0};
         gl.GetShaderiv(shader, gl.INFO_LOG_LENGTH, &log_len);
 
@@ -775,7 +902,7 @@ pub const Shader = struct {
         log.err("Shader compile error:\n{s}", .{buf});
     }
 
-    fn logProgramInfo(allocator: mem.Allocator, program: c_uint) void {
+    fn logProgramInfo(allocator: mem.Allocator, program: u32) void {
         var log_len: [1]i32 = .{0};
         gl.GetProgramiv(program, gl.INFO_LOG_LENGTH, &log_len);
 
@@ -795,21 +922,10 @@ pub const Renderer = struct {
 
     clear_color: RgbaF32,
 
-    pub const DepthFunc = enum(c_uint) {
-        Never = gl.NEVER,
-        Less = gl.LESS,
-        Equal = gl.EQUAL,
-        LessEqual = gl.LEQUAL,
-        Greater = gl.GREATER,
-        NotEqual = gl.NOTEQUAL,
-        GreaterEqual = gl.GEQUAL,
-        Always = gl.ALWAYS,
-    };
-
     pub const DepthState = struct {
         depth_test: bool = true,
         write: bool = true,
-        func: DepthFunc = .Less,
+        func: Func = .Less,
     };
 
     pub const BlendMode = enum {
@@ -824,9 +940,17 @@ pub const Renderer = struct {
         Front,
     };
 
-    pub const FrontFace = enum(c_uint) {
+    pub const FrontFace = enum(u32) {
         CounterClockWise = gl.CCW,
         ClockWise = gl.CW,
+    };
+
+    pub const Primitive = enum(u32) {
+        Triangles = gl.TRIANGLES,
+        TriangleStrip = gl.TRIANGLE_STRIP,
+        Lines = gl.LINES,
+        LineStrip = gl.LINE_STRIP,
+        Points = gl.POINTS,
     };
 
     pub const CullState = struct {
@@ -842,9 +966,24 @@ pub const Renderer = struct {
         },
     };
 
+    pub const DepthBias = struct {
+        factor: f32,
+        units: f32,
+    };
+
     pub const InitOptions = struct {
         anti_aliasing: AntiAliasing = .{ .msaa = .{} },
-        clear_color: RgbaF32 = .{ 0.0, 0.0, 0.0, 1.0 },
+        clear_color: RgbaF32 = .{ 0, 0, 0, 0 },
+    };
+
+    pub const ClearOptions = struct {
+        color: ?RgbaF32 = null,
+        depth: ?f32 = null,
+    };
+
+    pub const DrawOptions = struct {
+        primitive: Primitive = .Triangles,
+        instances: u32 = 1,
     };
 
     const Self = @This();
@@ -882,6 +1021,15 @@ pub const Renderer = struct {
         self.allocator.destroy(self);
     }
 
+    pub fn setDepthBias(_: *Self, bias: ?DepthBias) void {
+        if (bias) |b| {
+            gl.Enable(gl.POLYGON_OFFSET_FILL);
+            gl.PolygonOffset(b.factor, b.units);
+        } else {
+            gl.Disable(gl.POLYGON_OFFSET_FILL);
+        }
+    }
+
     pub fn setDepthState(_: *Self, state: DepthState) void {
         if (state.depth_test) gl.Enable(gl.DEPTH_TEST) else gl.Disable(gl.DEPTH_TEST);
         gl.DepthMask(if (state.write) gl.TRUE else gl.FALSE);
@@ -897,6 +1045,14 @@ pub const Renderer = struct {
                 gl.FrontFace(@intFromEnum(state.front_face));
             },
         }
+    }
+
+    pub fn setViewport(_: *Self, vp: Viewport) void {
+        gl.Viewport(vp[0], vp[1], vp[2], vp[3]);
+    }
+
+    pub fn bindFramebuffer(_: *Self, fb: ?Framebuffer) void {
+        gl.BindFramebuffer(gl.FRAMEBUFFER, if (fb) |f| f.id else 0);
     }
 
     pub fn setBlend(_: *Self, mode: BlendMode) void {
@@ -915,6 +1071,7 @@ pub const Renderer = struct {
 
     pub fn beginFrame(self: *Self, window: *Window) void {
         window.makeCurrent();
+        gl.BindFramebuffer(gl.FRAMEBUFFER, 0);
 
         const s = window.size();
         gl.Viewport(0, 0, s[0], s[1]);
@@ -923,80 +1080,73 @@ pub const Renderer = struct {
         gl.Clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     }
 
-    pub fn drawMesh(_: *Self, view_proj: Mat4, mesh: Mesh, model: Mat4, texture: Texture) void {
+    pub fn clear(_: *Self, options: ClearOptions) void {
+        var mask: u32 = 0;
+        if (options.color) |color| {
+            gl.ClearColor(color[0], color[1], color[2], color[3]);
+            mask |= gl.COLOR_BUFFER_BIT;
+        }
+        if (options.depth) |depth| {
+            gl.DepthMask(gl.TRUE);
+            gl.ClearDepth(depth);
+            mask |= gl.DEPTH_BUFFER_BIT;
+        }
+        if (mask != 0) gl.Clear(mask);
+    }
+
+    // work on more implementations
+    pub fn draw(_: *Self, mesh: Mesh, options: DrawOptions) void {
         if (mesh.count == 0) return;
-
-        gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
-        gl.Uniform1i(loc.texture, 0);
-
-        gl.ActiveTexture(gl.TEXTURE0);
-        gl.BindTexture(gl.TEXTURE_2D, texture.id);
-        gl.UniformMatrix4fv(loc.model, 1, gl.FALSE, @ptrCast(&model));
-
         gl.BindVertexArray(mesh.vao);
+        const prim = @intFromEnum(options.primitive);
         if (mesh.indexed) {
-            gl.DrawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_INT, 0);
+            gl.DrawElementsInstanced(prim, mesh.count, gl.UNSIGNED_INT, 0, @intCast(options.instances));
         } else {
-            gl.DrawArrays(gl.TRIANGLES, 0, mesh.count);
+            gl.DrawArraysInstanced(prim, 0, mesh.count, @intCast(options.instances));
         }
     }
 
-    pub fn drawMeshes(_: *Self, view_proj: Mat4, mesh: Mesh, models: []const Mat4, texture: Texture) void {
+    pub fn drawMeshesInstanced(self: *Self, view_proj: Mat4, mesh: Mesh, models: *StorageBuffer(Mat4), texture: Texture, count: u32) void {
+        gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
+        gl.Uniform1i(loc.texture, 0);
+        self.bindTexture(0, texture);
+        models.bindBase(0);
+        self.draw(mesh, .{ .instances = count });
+    }
+
+    pub fn drawMesh(self: *Self, view_proj: Mat4, mesh: Mesh, model: Mat4, texture: Texture) void {
         if (mesh.count == 0) return;
 
         gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
         gl.Uniform1i(loc.texture, 0);
+        self.bindTexture(0, texture);
+        gl.UniformMatrix4fv(loc.model, 1, gl.FALSE, @ptrCast(&model));
 
-        gl.ActiveTexture(gl.TEXTURE0);
-        gl.BindTexture(gl.TEXTURE_2D, texture.id);
+        self.draw(mesh, .{});
+    }
+
+    pub fn drawMeshes(self: *Self, view_proj: Mat4, mesh: Mesh, models: []const Mat4, texture: Texture) void {
+        if (mesh.count == 0) return;
+
+        gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
+        gl.Uniform1i(loc.texture, 0);
+        self.bindTexture(0, texture);
 
         gl.BindVertexArray(mesh.vao);
         for (models) |model| {
             gl.UniformMatrix4fv(loc.model, 1, gl.FALSE, @ptrCast(&model));
-            if (mesh.indexed) {
-                gl.DrawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_INT, 0);
-            } else {
-                gl.DrawArrays(gl.TRIANGLES, 0, mesh.count);
-            }
+            self.draw(mesh, .{});
         }
     }
 
-    pub fn drawCubemap(_: *Self, view_proj: Mat4, mesh: Mesh, model: Mat4, cubemap: Cubemap) void {
-        if (mesh.count == 0) return;
-
-        gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
-        gl.Uniform1i(loc.texture, 0);
-
-        gl.ActiveTexture(gl.TEXTURE0);
-        gl.BindTexture(gl.TEXTURE_CUBE_MAP, cubemap.id);
-        gl.UniformMatrix4fv(loc.model, 1, gl.FALSE, @ptrCast(&model));
-
-        gl.BindVertexArray(mesh.vao);
-        if (mesh.indexed) {
-            gl.DrawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_INT, 0);
-        } else {
-            gl.DrawArrays(gl.TRIANGLES, 0, mesh.count);
-        }
+    pub fn bindTexture(_: *Self, unit: u32, texture: Texture) void {
+        gl.ActiveTexture(gl.TEXTURE0 + unit);
+        gl.BindTexture(@intFromEnum(texture.kind), texture.id);
     }
 
-    pub fn drawCubemaps(_: *Self, view_proj: Mat4, mesh: Mesh, models: []const Mat4, cubemap: Cubemap) void {
-        if (mesh.count == 0) return;
-
-        gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
-        gl.Uniform1i(loc.texture, 0);
-
-        gl.ActiveTexture(gl.TEXTURE0);
-        gl.BindTexture(gl.TEXTURE_CUBE_MAP, cubemap.id);
-
-        gl.BindVertexArray(mesh.vao);
-        for (models) |model| {
-            gl.UniformMatrix4fv(loc.model, 1, gl.FALSE, @ptrCast(&model));
-            if (mesh.indexed) {
-                gl.DrawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_INT, 0);
-            } else {
-                gl.DrawArrays(gl.TRIANGLES, 0, mesh.count);
-            }
-        }
+    pub fn bindTextureArray(_: *Self, unit: u32, texture: TextureArray) void {
+        gl.ActiveTexture(gl.TEXTURE0 + unit);
+        gl.BindTexture(gl.TEXTURE_2D_ARRAY, texture.id);
     }
 
     fn glProcLoader(name: [*:0]const u8) ?gl.PROC {
