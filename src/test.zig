@@ -183,7 +183,7 @@ pub fn main(init: std.process.Init) !void {
 
     const audio_config: engine.Audio.Config = .{};
 
-    const sound = try engine.Sound.saw(allocator, 440, 1, 0.25, audio_config.soundOptions());
+    const sound = try engine.Sound.saw(allocator, 440, 1, 0.1, audio_config.soundOptions());
     defer sound.deinit(allocator);
 
     var player: Player = .{ .sound = sound };
@@ -327,22 +327,28 @@ pub fn main(init: std.process.Init) !void {
 
         const stationary_view_proj = zm.matToArr(zm.mul(rot_mat, persp));
 
-        renderer.beginFrame(window);
+        renderer.beginPass(.{ .window = window }, .{
+            .color = .{ 0.1, 0.1, 0.1, 1.0 },
+            .depth = 1.0,
+        });
 
         renderer.setDepthState(.{});
         renderer.setCullState(.{});
         shader.use();
-        renderer.drawMesh(
-            view_proj,
-            mesh,
-            zm.matToArr(zm.identity()),
-            checker,
-        );
+        shader.set("view_proj", view_proj);
+        shader.set("model", zm.matToArr(zm.identity()));
+        renderer.bindTexture(0, checker);
+        shader.set("tex", 0);
+        renderer.draw(mesh, .{});
 
         renderer.setDepthState(.{ .func = .LessEqual, .write = false });
         // renderer.setCullState(.{ .mode = .Front }); // only set to front if using regular cube indices
+
         skybox_shader.use();
-        renderer.drawMesh(stationary_view_proj, skybox, zm.matToArr(zm.identity()), sky_cubemap);
+        skybox_shader.set("view_proj", stationary_view_proj);
+        renderer.bindTexture(0, sky_cubemap);
+        skybox_shader.set("cubemap", 0);
+        renderer.draw(skybox, .{});
 
         // double-sided mesh (leaves, cloth)
         //renderer.setCullState(.{ .mode = .none });

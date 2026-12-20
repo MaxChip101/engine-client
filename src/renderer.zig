@@ -206,6 +206,8 @@ fn setSampler(target: u32, filter: TextureFilter, mipmaps: bool, wrap_mode: Text
 
 pub const Framebuffer = struct {
     id: u32 = 0,
+    width: u32 = 0,
+    height: u32 = 0,
 
     const Self = @This();
     pub const max_color = 8;
@@ -223,44 +225,56 @@ pub const Framebuffer = struct {
 
     // 2D Textures
 
-    pub fn color(self: Self, slot: u32, tex: Texture) void {
+    pub fn color(self: *Self, slot: u32, tex: Texture) void {
         std.debug.assert(tex.kind == .Tex2D and !tex.format.isDepth() and slot < max_color);
         self.bind();
         gl.FramebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + slot, gl.TEXTURE_2D, tex.id, 0);
+        self.width = tex.width;
+        self.height = tex.height;
     }
 
-    pub fn depth(self: Self, tex: Texture) void {
+    pub fn depth(self: *Self, tex: Texture) void {
         std.debug.assert(tex.kind == .Tex2D and tex.format.isDepth());
         self.bind();
         gl.FramebufferTexture2D(gl.FRAMEBUFFER, depthPoint(tex.format), gl.TEXTURE_2D, tex.id, 0);
+        self.width = tex.width;
+        self.height = tex.height;
     }
 
     // One face of a Cubemap
 
-    pub fn colorFace(self: Self, slot: u32, cube: Texture, face: CubeFace) void {
+    pub fn colorFace(self: *Self, slot: u32, cube: Texture, face: CubeFace) void {
         std.debug.assert(cube.kind == .Cube and !cube.format.isDepth() and slot < max_color);
         self.bind();
         gl.FramebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + slot, face.glTarget(), cube.id, 0);
+        self.width = cube.width;
+        self.height = cube.height;
     }
 
-    pub fn depthFace(self: Self, cube: Texture, face: CubeFace) void {
+    pub fn depthFace(self: *Self, cube: Texture, face: CubeFace) void {
         std.debug.assert(cube.kind == .Cube and cube.format.isDepth());
         self.bind();
         gl.FramebufferTexture2D(gl.FRAMEBUFFER, depthPoint(cube.format), face.glTarget(), cube.id, 0);
+        self.width = cube.width;
+        self.height = cube.height;
     }
 
     // One layer of an array. layer - cube *6 + face for CubeArray
 
-    pub fn colorLayer(self: Self, slot: u32, array: TextureArray, layer: u32) void {
+    pub fn colorLayer(self: *Self, slot: u32, array: TextureArray, layer: u32) void {
         std.debug.assert(!array.format.isDepth() and layer < array.layers and slot < max_color);
         self.bind();
         gl.FramebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + slot, array.id, 0, @intCast(layer));
+        self.width = array.width;
+        self.height = array.height;
     }
 
-    pub fn depthLayer(self: Self, array: TextureArray, layer: u32) void {
+    pub fn depthLayer(self: *Self, array: TextureArray, layer: u32) void {
         std.debug.assert(array.format.isDepth() and layer < array.layers);
         self.bind();
         gl.FramebufferTextureLayer(gl.FRAMEBUFFER, depthPoint(array.format), array.id, 0, @intCast(layer));
+        self.width = array.width;
+        self.height = array.height;
     }
 
     /// color_count = 0 means depth only
@@ -358,7 +372,7 @@ pub const TextureArray = struct {
     const Self = @This();
 
     /// Array2D only
-    pub fn fromRgba8(width: u32, height: u32, layers: []const []const u8, options: Texture.Options) Self {
+    pub fn fromRgba8(width: u32, height: u32, layers: []const []const u8, options: TextureOptions) Self {
         const kind = Kind.Array2D;
         const target = @intFromEnum(kind);
         const format = options.internalFormat();
@@ -569,7 +583,7 @@ pub const Texture = struct {
         const id = genTexture(target);
         switch (kind) {
             .Tex2D => image2D(gl.TEXTURE_2D, format, width, height, null),
-            .Cube => for (CubeFace.all) |face_target| image2D(face_target, format, width, height, null),
+            .Cube => for (CubeFace.all) |face_target| image2D(face_target.glTarget(), format, width, height, null),
         }
         setSampler(
             target,
@@ -984,15 +998,23 @@ pub const Renderer = struct {
     pub const DrawOptions = struct {
         primitive: Primitive = .Triangles,
         instances: u32 = 1,
+        first: u32 = 0,
+        count: ?u32 = null,
+    };
+
+    pub const Target = union(enum) {
+        window: *Window,
+        framebuffer: Framebuffer,
     };
 
     const Self = @This();
 
-    const loc = struct {
-        const model = 0;
-        const view_proj = 1;
-        const texture = 2;
-    };
+    // deprecated, use your own uniform variables
+    // const loc = struct {
+    //     const model = 0;
+    //     const view_proj = 1;
+    //     const texture = 2;
+    // };
 
     pub fn init(allocator: mem.Allocator, options: InitOptions) !*Self {
         const self = try allocator.create(Self);
@@ -1051,10 +1073,6 @@ pub const Renderer = struct {
         gl.Viewport(vp[0], vp[1], vp[2], vp[3]);
     }
 
-    pub fn bindFramebuffer(_: *Self, fb: ?Framebuffer) void {
-        gl.BindFramebuffer(gl.FRAMEBUFFER, if (fb) |f| f.id else 0);
-    }
-
     pub fn setBlend(_: *Self, mode: BlendMode) void {
         switch (mode) {
             .None => gl.Disable(gl.BLEND),
@@ -1069,15 +1087,32 @@ pub const Renderer = struct {
         }
     }
 
-    pub fn beginFrame(self: *Self, window: *Window) void {
-        window.makeCurrent();
-        gl.BindFramebuffer(gl.FRAMEBUFFER, 0);
+    // deprecated, use beginPass()
+    // pub fn beginFrame(self: *Self, window: *Window) void {
+    //     window.makeCurrent();
+    //     gl.BindFramebuffer(gl.FRAMEBUFFER, 0);
+    //
+    //     const s = window.size();
+    //     gl.Viewport(0, 0, s[0], s[1]);
+    //     gl.DepthMask(gl.TRUE);
+    //     gl.ClearColor(self.clear_color[0], self.clear_color[1], self.clear_color[2], self.clear_color[3]);
+    //     gl.Clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    // }
 
-        const s = window.size();
-        gl.Viewport(0, 0, s[0], s[1]);
-        gl.DepthMask(gl.TRUE);
-        gl.ClearColor(self.clear_color[0], self.clear_color[1], self.clear_color[2], self.clear_color[3]);
-        gl.Clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    pub fn beginPass(self: *Self, target: Target, options: ClearOptions) void {
+        switch (target) {
+            .window => |window| {
+                window.makeCurrent();
+                gl.BindFramebuffer(gl.FRAMEBUFFER, 0);
+                const size = window.size();
+                gl.Viewport(0, 0, size[0], size[1]);
+            },
+            .framebuffer => |framebuffer| {
+                gl.BindFramebuffer(gl.FRAMEBUFFER, framebuffer.id);
+                gl.Viewport(0, 0, @intCast(framebuffer.width), @intCast(framebuffer.height));
+            },
+        }
+        self.clear(options);
     }
 
     pub fn clear(_: *Self, options: ClearOptions) void {
@@ -1094,59 +1129,61 @@ pub const Renderer = struct {
         if (mask != 0) gl.Clear(mask);
     }
 
-    // work on more implementations
     pub fn draw(_: *Self, mesh: Mesh, options: DrawOptions) void {
-        if (mesh.count == 0) return;
+        const n: i32 = @intCast(options.count orelse @as(u32, @intCast(mesh.count)));
+        if (n == 0) return;
         gl.BindVertexArray(mesh.vao);
         const prim = @intFromEnum(options.primitive);
         if (mesh.indexed) {
-            gl.DrawElementsInstanced(prim, mesh.count, gl.UNSIGNED_INT, 0, @intCast(options.instances));
+            const offset = @as(usize, options.first) * @sizeOf(u32); // byte offset in index buffer
+            gl.DrawElementsInstanced(prim, n, gl.UNSIGNED_INT, offset, @intCast(options.instances));
         } else {
-            gl.DrawArraysInstanced(prim, 0, mesh.count, @intCast(options.instances));
+            gl.DrawArraysInstanced(prim, @intCast(options.first), n, @intCast(options.instances));
         }
     }
 
-    pub fn drawMeshesInstanced(self: *Self, view_proj: Mat4, mesh: Mesh, models: *StorageBuffer(Mat4), texture: Texture, count: u32) void {
-        gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
-        gl.Uniform1i(loc.texture, 0);
-        self.bindTexture(0, texture);
-        models.bindBase(0);
-        self.draw(mesh, .{ .instances = count });
-    }
-
-    pub fn drawMesh(self: *Self, view_proj: Mat4, mesh: Mesh, model: Mat4, texture: Texture) void {
-        if (mesh.count == 0) return;
-
-        gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
-        gl.Uniform1i(loc.texture, 0);
-        self.bindTexture(0, texture);
-        gl.UniformMatrix4fv(loc.model, 1, gl.FALSE, @ptrCast(&model));
-
-        self.draw(mesh, .{});
-    }
-
-    pub fn drawMeshes(self: *Self, view_proj: Mat4, mesh: Mesh, models: []const Mat4, texture: Texture) void {
-        if (mesh.count == 0) return;
-
-        gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
-        gl.Uniform1i(loc.texture, 0);
-        self.bindTexture(0, texture);
-
-        gl.BindVertexArray(mesh.vao);
-        for (models) |model| {
-            gl.UniformMatrix4fv(loc.model, 1, gl.FALSE, @ptrCast(&model));
-            self.draw(mesh, .{});
-        }
-    }
+    // deprecated, make your own draw calls
+    // pub fn drawMeshesInstanced(self: *Self, view_proj: Mat4, mesh: Mesh, models: *StorageBuffer(Mat4), texture: Texture, count: u32) void {
+    //     gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
+    //     gl.Uniform1i(loc.texture, 0);
+    //     self.bindTexture(0, texture);
+    //     models.bindBase(0);
+    //     self.draw(mesh, .{ .instances = count });
+    // }
+    //
+    // pub fn drawMesh(self: *Self, view_proj: Mat4, mesh: Mesh, model: Mat4, texture: Texture) void {
+    //     if (mesh.count == 0) return;
+    //
+    //     gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
+    //     gl.Uniform1i(loc.texture, 0);
+    //     self.bindTexture(0, texture);
+    //     gl.UniformMatrix4fv(loc.model, 1, gl.FALSE, @ptrCast(&model));
+    //
+    //     self.draw(mesh, .{});
+    // }
+    //
+    // pub fn drawMeshes(self: *Self, view_proj: Mat4, mesh: Mesh, models: []const Mat4, texture: Texture) void {
+    //     if (mesh.count == 0) return;
+    //
+    //     gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
+    //     gl.Uniform1i(loc.texture, 0);
+    //     self.bindTexture(0, texture);
+    //
+    //     gl.BindVertexArray(mesh.vao);
+    //     for (models) |model| {
+    //         gl.UniformMatrix4fv(loc.model, 1, gl.FALSE, @ptrCast(&model));
+    //         self.draw(mesh, .{});
+    //     }
+    // }
 
     pub fn bindTexture(_: *Self, unit: u32, texture: Texture) void {
         gl.ActiveTexture(gl.TEXTURE0 + unit);
         gl.BindTexture(@intFromEnum(texture.kind), texture.id);
     }
 
-    pub fn bindTextureArray(_: *Self, unit: u32, texture: TextureArray) void {
+    pub fn bindTextureArray(_: *Self, unit: u32, array: TextureArray) void {
         gl.ActiveTexture(gl.TEXTURE0 + unit);
-        gl.BindTexture(gl.TEXTURE_2D_ARRAY, texture.id);
+        gl.BindTexture(@intFromEnum(array.kind), array.id);
     }
 
     fn glProcLoader(name: [*:0]const u8) ?gl.PROC {

@@ -59,6 +59,7 @@ pub const Sound = struct {
             return error.SoundLoadFailed;
         };
 
+        // SAFETY: assigned below by sdl.SDL_LoadWAV_IO()
         var spec: sdl.SDL_AudioSpec = undefined;
         var buf: [*c]u8 = null;
         var len: u32 = 0;
@@ -259,6 +260,7 @@ pub const Audio = struct {
             .ctx = ctx,
             .out_scratch = out_scratch,
             .in_scratch = in_scratch,
+            // SAFETY: declared below, the playback needs a userpointer to self
             .playback = undefined,
         };
 

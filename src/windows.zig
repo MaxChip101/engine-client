@@ -134,6 +134,7 @@ pub const Window = struct {
         self.input.beginFrame();
 
         var keep_running = true;
+        // SAFETY: assigned below by sdl.SDL_PollEvent()
         var event: sdl.SDL_Event = undefined;
         while (sdl.SDL_PollEvent(&event)) {
             self.input.handleEvent(event);
