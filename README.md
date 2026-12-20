@@ -26,5 +26,7 @@ exe.root_module.addImport("engine", engine_mod);
 
 ## Usage
 
-there are examples in the `examples` directory to see how to use the engine
+There is a test of the engine in `src/test.zig` if you need to figure out how to use the engine
+
+There are more ways of using the engine in `examples/`
 
