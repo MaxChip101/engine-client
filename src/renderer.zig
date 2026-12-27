@@ -259,7 +259,7 @@ pub const Framebuffer = struct {
         self.height = cube.height;
     }
 
-    // One layer of an array. layer - cube *6 + face for CubeArray
+    // One layer of an array. layer - cube * 6 + face for CubeArray
 
     pub fn colorLayer(self: *Self, slot: u32, array: TextureArray, layer: u32) void {
         std.debug.assert(!array.format.isDepth() and layer < array.layers and slot < max_color);
@@ -825,7 +825,6 @@ pub const Shader = struct {
     pub fn init(allocator: mem.Allocator, vertex_srcs: []const []const u8, fragment_srcs: []const []const u8) !Self {
         if (vertex_srcs.len == 0 or fragment_srcs.len == 0) return error.MissingShaderSources;
 
-        // u32
         const program = gl.CreateProgram();
         errdefer gl.DeleteProgram(program);
 
@@ -1009,13 +1008,6 @@ pub const Renderer = struct {
 
     const Self = @This();
 
-    // deprecated, use your own uniform variables
-    // const loc = struct {
-    //     const model = 0;
-    //     const view_proj = 1;
-    //     const texture = 2;
-    // };
-
     pub fn init(allocator: mem.Allocator, options: InitOptions) !*Self {
         const self = try allocator.create(Self);
         errdefer allocator.destroy(self);
@@ -1087,18 +1079,6 @@ pub const Renderer = struct {
         }
     }
 
-    // deprecated, use beginPass()
-    // pub fn beginFrame(self: *Self, window: *Window) void {
-    //     window.makeCurrent();
-    //     gl.BindFramebuffer(gl.FRAMEBUFFER, 0);
-    //
-    //     const s = window.size();
-    //     gl.Viewport(0, 0, s[0], s[1]);
-    //     gl.DepthMask(gl.TRUE);
-    //     gl.ClearColor(self.clear_color[0], self.clear_color[1], self.clear_color[2], self.clear_color[3]);
-    //     gl.Clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    // }
-
     pub fn beginPass(self: *Self, target: Target, options: ClearOptions) void {
         switch (target) {
             .window => |window| {
@@ -1141,40 +1121,6 @@ pub const Renderer = struct {
             gl.DrawArraysInstanced(prim, @intCast(options.first), n, @intCast(options.instances));
         }
     }
-
-    // deprecated, make your own draw calls
-    // pub fn drawMeshesInstanced(self: *Self, view_proj: Mat4, mesh: Mesh, models: *StorageBuffer(Mat4), texture: Texture, count: u32) void {
-    //     gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
-    //     gl.Uniform1i(loc.texture, 0);
-    //     self.bindTexture(0, texture);
-    //     models.bindBase(0);
-    //     self.draw(mesh, .{ .instances = count });
-    // }
-    //
-    // pub fn drawMesh(self: *Self, view_proj: Mat4, mesh: Mesh, model: Mat4, texture: Texture) void {
-    //     if (mesh.count == 0) return;
-    //
-    //     gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
-    //     gl.Uniform1i(loc.texture, 0);
-    //     self.bindTexture(0, texture);
-    //     gl.UniformMatrix4fv(loc.model, 1, gl.FALSE, @ptrCast(&model));
-    //
-    //     self.draw(mesh, .{});
-    // }
-    //
-    // pub fn drawMeshes(self: *Self, view_proj: Mat4, mesh: Mesh, models: []const Mat4, texture: Texture) void {
-    //     if (mesh.count == 0) return;
-    //
-    //     gl.UniformMatrix4fv(loc.view_proj, 1, gl.FALSE, @ptrCast(&view_proj));
-    //     gl.Uniform1i(loc.texture, 0);
-    //     self.bindTexture(0, texture);
-    //
-    //     gl.BindVertexArray(mesh.vao);
-    //     for (models) |model| {
-    //         gl.UniformMatrix4fv(loc.model, 1, gl.FALSE, @ptrCast(&model));
-    //         self.draw(mesh, .{});
-    //     }
-    // }
 
     pub fn bindTexture(_: *Self, unit: u32, texture: Texture) void {
         gl.ActiveTexture(gl.TEXTURE0 + unit);
