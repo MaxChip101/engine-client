@@ -635,7 +635,7 @@ pub const Mesh = struct {
     count: i32 = 0,
     indexed: bool = false,
 
-    const NormalGen = enum {
+    pub const NormalGen = enum {
         Auto, // if every vertex provides a normal then use normals, else use compute smooth
         Provided, // uses provided normals
         Smooth, // average face normals at shared vertices (needs indices)

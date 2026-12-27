@@ -6,6 +6,8 @@ A modular client engine for game developers who wish to have control over the re
 
 ## Getting started
 
+This module is for zig 0.16.0
+
 #### Add as Zig dependency
 
 use `zig fetch` to get the dependency
